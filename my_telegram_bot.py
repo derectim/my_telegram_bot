@@ -26,23 +26,69 @@ def fetch_article(url):
 
 def rewrite_article(article_text):
     try:
-        response = client.completions.create(
-            model="text-davinci-003",
-            prompt="Переформулируйте следующий текст: " + article_text,
-            max_tokens=500,
+        # Ограничиваем длину текста для обработки
+        max_chars = 8000
+        if len(article_text) > max_chars:
+            article_text = article_text[:max_chars] + "..."
+
+        response = client.chat.completions.create(
+            model="gpt-3.5-turbo",
+            messages=[
+                {"role": "system", "content": "Ты помощник, который переформулирует тексты, сохраняя смысл."},
+                {"role": "user", "content": f"Переформулируй следующий текст:\n\n{article_text}"}
+            ],
+            max_tokens=1000,
             temperature=0.7
         )
-        return response.choices[0].text.strip()
+        return response.choices[0].message.content.strip()
     except Exception as e:
         logging.error(f"Ошибка при рерайтинге статьи: {str(e)}")
         return f"Ошибка при рерайтинге статьи: {str(e)}"
 
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    welcome_message = (
+        "👋 Привет! Я бот для рерайтинга статей.\n\n"
+        "Используйте команду /send_article с URL статьи:\n"
+        "/send_article https://example.com/article\n\n"
+        "Если URL не указан, будет обработана статья по умолчанию."
+    )
+    await context.bot.send_message(chat_id=update.effective_chat.id, text=welcome_message)
+
 async def send_rewritten_article(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    url = 'https://colorflowers.ru/a-vy-uzhe-gotovy-k-8-marta/'
+    # Проверяем, передан ли URL в качестве аргумента команды
+    if context.args and len(context.args) > 0:
+        url = context.args[0]
+    else:
+        # URL по умолчанию
+        url = 'https://colorflowers.ru/a-vy-uzhe-gotovy-k-8-marta/'
+
     logging.info(f"Handling /send_article command for URL: {url}")
+
+    # Отправляем уведомление о начале обработки
+    await context.bot.send_message(
+        chat_id=update.effective_chat.id,
+        text="⏳ Получаю статью и обрабатываю..."
+    )
+
     original_article = fetch_article(url)
+
+    if original_article.startswith("Ошибка"):
+        await context.bot.send_message(chat_id=update.effective_chat.id, text=original_article)
+        return
+
     rewritten_article = rewrite_article(original_article)
-    await context.bot.send_message(chat_id=update.effective_chat.id, text=rewritten_article)
+
+    # Разбиваем длинное сообщение на части (лимит Telegram - 4096 символов)
+    max_length = 4000
+    if len(rewritten_article) > max_length:
+        parts = [rewritten_article[i:i+max_length] for i in range(0, len(rewritten_article), max_length)]
+        for i, part in enumerate(parts, 1):
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text=f"Часть {i}/{len(parts)}:\n\n{part}"
+            )
+    else:
+        await context.bot.send_message(chat_id=update.effective_chat.id, text=rewritten_article)
 
 def main():
     token = os.getenv('TELEGRAM_BOT_TOKEN')
@@ -50,6 +96,7 @@ def main():
         logging.error("Токен не установлен. Проверьте переменную окружения TELEGRAM_BOT_TOKEN.")
         return
     application = Application.builder().token(token).build()
+    application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("send_article", send_rewritten_article))
     application.run_polling()
 
